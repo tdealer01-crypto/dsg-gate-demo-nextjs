@@ -1,0 +1,74 @@
+name: DSG Secure Deploy Gate Demo
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  dsg-gate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install
+        run: npm install
+
+      - name: Build
+        run: npm run build
+
+      - name: Start demo server
+        run: |
+          npm run start -- -p 3000 > next-server.log 2>&1 &
+          echo $! > next-server.pid
+
+      - name: Wait for readiness endpoint
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/readiness >/dev/null; then
+              echo "Readiness endpoint is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat next-server.log || true
+          exit 1
+
+      - name: DSG Secure Deploy Gate
+        id: dsg
+        uses: tdealer01-crypto/dsg-secure-deploy-gate-action@v1.1.0
+        with:
+          preset: strict
+          readiness_url: "http://127.0.0.1:3000/api/readiness"
+          protected_url: "http://127.0.0.1:3000/api/private-audit"
+          protected_expected: "401,403"
+          comment_on_pr: "true"
+          evidence_file: "dsg-evidence.json"
+
+      - name: Verify DSG outputs
+        if: always()
+        run: |
+          test -n "${{ steps.dsg.outputs.verdict }}"
+          test -n "${{ steps.dsg.outputs.evidence_hash }}"
+          test -n "${{ steps.dsg.outputs.proof_hash }}"
+          test -n "${{ steps.dsg.outputs.chain_hash }}"
+          test -f dsg-evidence.json
+
+      - name: Upload DSG evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-evidence-${{ github.run_id }}
+          path: dsg-evidence.json
